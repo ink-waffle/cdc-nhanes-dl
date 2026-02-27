@@ -38,6 +38,7 @@ import pyarrow.parquet as pq  # type: ignore[import-untyped]
 
 Labels: TypeAlias = dict[str, str]  # raw_code -> label
 CodeMap: TypeAlias = dict[str, dict[str, str]]  # readable_name -> {code, table}
+DescMap: TypeAlias = dict[str, str]  # data_file_name -> description
 
 # ── Cycle-aware suffix stripping ─────────────────────────────────────
 
@@ -81,6 +82,45 @@ def strip_cycle_suffix(stem: str, cycle: str) -> str:
     if suffix and stem.endswith(suffix):
         return stem[: -len(suffix)]
     return stem
+
+
+# ── Table descriptions ────────────────────────────────────────────────
+
+
+def load_table_descriptions(desc_path: Path) -> DescMap:
+    """Load {data_file_name: description} from the JSON produced by download.py.
+
+    Resolves cycle-suffixed names to base names so that e.g. both ``BMX_J`` and
+    ``BMX`` map to ``"Body Measures"``.  When multiple descriptions exist for the
+    same base name, the latest (alphabetically last file name) wins.
+    """
+    if not desc_path.exists():
+        print(
+            f"WARNING: {desc_path} not found — run download.py first to "
+            "scrape table descriptions.",
+            file=sys.stderr,
+        )
+        return {}
+
+    raw: dict[str, str] = json.loads(desc_path.read_text())
+
+    # Build base_name -> description (sorted so latest cycle wins)
+    base_map: DescMap = {}
+    for fname in sorted(raw):
+        desc = raw[fname]
+        # Try stripping every known cycle suffix / P_ prefix
+        base = fname
+        for cycle, suffix in _CYCLE_SUFFIX.items():
+            if fname.endswith(suffix):
+                base = fname[: -len(suffix)]
+                break
+        if fname.startswith("P_"):
+            base = fname[2:]
+        base_map[base] = desc
+
+    # Also keep originals so callers can look up either form
+    base_map.update(raw)
+    return base_map
 
 
 # ── Reading ──────────────────────────────────────────────────────────
@@ -306,20 +346,15 @@ def build_rename_map(
             continue
 
         label = labels.get(col, "")
-        needs_code = label_counts.get(label, 0) > 1  # duplicate label in same table
 
         if is_spine:
-            if label and not needs_code:
-                name = _unique_name(label, seen)
-            elif label:
-                name = _unique_name(f"{label} [{col}]", seen)
+            if label:
+                name = _unique_name(f"{col} \u2014 {label}", seen)
             else:
                 name = _unique_name(col, seen)
         else:
-            if label and not needs_code:
-                name = _unique_name(f"{base}: {label}", seen)
-            elif label:
-                name = _unique_name(f"{base}: {label} [{col}]", seen)
+            if label:
+                name = _unique_name(f"{base}.{col} \u2014 {label}", seen)
             else:
                 name = _unique_name(f"{base}.{col}", seen)
 
@@ -410,9 +445,11 @@ def write_per_table(
     stacked: dict[str, pa.Table],
     label_map: dict[str, Labels],
     out_dir: Path,
+    desc_map: DescMap | None = None,
 ) -> None:
     """Write one Parquet per base table with readable column names."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    desc_map = desc_map or {}
     for base, table in sorted(stacked.items()):
         seen: set[str] = set()
         new_names, codes = build_rename_map(
@@ -421,10 +458,21 @@ def write_per_table(
         table = table.rename_columns(new_names)
         table = apply_field_metadata(table, codes)
         table = apply_table_metadata(table, codes)
-        dest = out_dir / f"{base}.parquet"
+
+        # Embed table description in Parquet metadata
+        desc = desc_map.get(base, "")
+        if desc:
+            meta = dict(table.schema.metadata) if table.schema.metadata else {}
+            meta[b"nhanes_table_code"] = base.encode()
+            meta[b"nhanes_table_description"] = desc.encode()
+            table = table.replace_schema_metadata(meta)
+
+        safe_desc = desc.replace("/", "-")
+        filename = f"{base} — {safe_desc}.parquet" if safe_desc else f"{base}.parquet"
+        dest = out_dir / filename
         pq.write_table(table, str(dest), compression="zstd")
         print(
-            f"  {dest.name:30s} {table.num_rows:>8} rows  {table.num_columns:>4} cols"
+            f"  {dest.name:50s} {table.num_rows:>8} rows  {table.num_columns:>4} cols"
         )
     print(f"\nWrote {len(stacked)} tables to {out_dir}/")
 
@@ -481,6 +529,12 @@ def main() -> None:
         default=None,
         help="Read a combined Parquet and dump readable->code map as JSON.",
     )
+    parser.add_argument(
+        "--descriptions",
+        type=Path,
+        default=None,
+        help="Path to table_descriptions.json (default: <input>/../table_descriptions.json)",
+    )
     args = parser.parse_args()
 
     if args.dump_codes:
@@ -493,15 +547,33 @@ def main() -> None:
     groups, label_map = collect_tables(args.input)
     stacked = stack_tables(groups)
 
+    # Load table descriptions
+    desc_path: Path = args.descriptions or (args.input.parent / "table_descriptions.json")
+    desc_map = load_table_descriptions(desc_path)
+
     out_dir: Path = args.output
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.per_table:
-        write_per_table(stacked, label_map, out_dir / "nhanes_tables")
+        write_per_table(stacked, label_map, out_dir / "nhanes_tables", desc_map)
         print(f"Done in {time.monotonic() - t0:.1f}s.")
         return
 
     result = join_all(stacked, label_map)
+
+    # Embed table descriptions index in combined output metadata
+    if desc_map:
+        # Only include base tables that are actually in the combined output
+        bases_used = {
+            info["table"] for info in json.loads(
+                result.schema.metadata.get(b"nhanes_columns", b"{}"),
+            ).values()
+        }
+        relevant: DescMap = {b: desc_map[b] for b in sorted(bases_used) if b in desc_map}
+        if relevant:
+            meta = dict(result.schema.metadata) if result.schema.metadata else {}
+            meta[b"nhanes_table_descriptions"] = json.dumps(relevant).encode()
+            result = result.replace_schema_metadata(meta)
 
     out_path = out_dir / "nhanes_combined.parquet"
     print(f"Writing {out_path}...")
