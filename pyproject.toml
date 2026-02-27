@@ -1,0 +1,15 @@
+[project]
+name = "nhanes-dl"
+version = "0.1.0"
+description = "Download the entire NHANES dataset from CDC"
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "pyreadstat>=1.2",
+    "pyarrow>=14.0",
+]
+
+[project.scripts]
+nhanes-dl = "download:main"
