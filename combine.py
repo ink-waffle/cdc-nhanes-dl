@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Combine all NHANES Parquet files into a single wide Parquet table.
+"""Combine NHANES Parquet files into per-table Parquet files.
 
 Reads every Parquet file under data/parquet/<cycle>/, strips cycle suffixes
-from table names, stacks rows across cycles, then outer-joins everything on
-SEQN.
+from table names, stacks rows across cycles, and writes one Parquet per base
+table with human-readable column names.
 
-Column naming: uses human-readable labels from the Parquet metadata, prefixed
-with the source table name.  e.g. "BMX: Weight (kg)" instead of "BMXWT".
+Column naming: uses human-readable labels from the Parquet metadata.
+e.g. "BMXWT — Weight (kg)" instead of raw "BMXWT".
 The raw NHANES variable codes are stored in:
   - Arrow field-level metadata (b"nhanes_code", b"nhanes_table")
   - Table-level metadata key b"nhanes_columns" (JSON {readable: {code, table}})
@@ -15,10 +15,8 @@ Files without a SEQN column (format/lookup/pooled-sample tables) are skipped.
 A CYCLE column (e.g. "1999-2000") is added to every row.
 
 Usage:
-    python nhanes-dl/combine.py                      # single wide parquet
-    python nhanes-dl/combine.py --per-table           # one parquet per base table
-    python nhanes-dl/combine.py -o out.parquet        # custom output path
-    python nhanes-dl/combine.py --dump-codes FILE     # print readable->code map
+    python nhanes-dl/combine.py
+    python nhanes-dl/combine.py -i data/nhanes/parquet -o data/nhanes
 """
 
 from __future__ import annotations
@@ -322,7 +320,6 @@ def build_rename_map(
     base: str,
     labels: Labels,
     seen: set[str],
-    is_spine: bool,
 ) -> tuple[list[str], CodeMap]:
     """Build a rename mapping for one table's columns.
 
@@ -331,32 +328,16 @@ def build_rename_map(
     new_names: list[str] = []
     code_map: CodeMap = {}
 
-    # Pre-scan for within-table label collisions
-    label_counts: dict[str, int] = defaultdict(int)
-    for col in columns:
-        if col in ("SEQN", "CYCLE"):
-            continue
-        label = labels.get(col, "")
-        if label:
-            label_counts[label] += 1
-
     for col in columns:
         if col in ("SEQN", "CYCLE"):
             new_names.append(col)
             continue
 
         label = labels.get(col, "")
-
-        if is_spine:
-            if label:
-                name = _unique_name(f"{col} \u2014 {label}", seen)
-            else:
-                name = _unique_name(col, seen)
+        if label:
+            name = _unique_name(f"{col} \u2014 {label}", seen)
         else:
-            if label:
-                name = _unique_name(f"{base}.{col} \u2014 {label}", seen)
-            else:
-                name = _unique_name(f"{base}.{col}", seen)
+            name = _unique_name(col, seen)
 
         new_names.append(name)
         code_map[name] = {"code": col, "table": base}
@@ -389,58 +370,6 @@ def apply_table_metadata(table: pa.Table, code_map: CodeMap) -> pa.Table:
     return table.replace_schema_metadata(existing)
 
 
-# ── Joining ──────────────────────────────────────────────────────────
-
-
-def join_all(stacked: dict[str, pa.Table], label_map: dict[str, Labels]) -> pa.Table:
-    """Outer-join all stacked tables on SEQN.
-
-    DEMO is the spine. Columns get human-readable names.
-    """
-    if "DEMO" not in stacked:
-        print("WARNING: DEMO not found, using first table as spine.", file=sys.stderr)
-        spine_key = next(iter(stacked))
-    else:
-        spine_key = "DEMO"
-
-    seen: set[str] = set()
-    all_codes: CodeMap = {}
-
-    # Rename spine
-    spine = stacked.pop(spine_key)
-    new_names, codes = build_rename_map(
-        spine.column_names, spine_key, label_map.get(spine_key, {}), seen, is_spine=True
-    )
-    result = spine.rename_columns(new_names)
-    all_codes.update(codes)
-
-    total = len(stacked)
-    print(f"Joining {total} tables onto {spine_key} spine ({result.num_rows} rows)...")
-
-    for i, (base, table) in enumerate(sorted(stacked.items()), 1):
-        # Drop CYCLE from non-spine tables
-        if "CYCLE" in table.column_names:
-            table = table.remove_column(table.column_names.index("CYCLE"))
-
-        new_names, codes = build_rename_map(
-            table.column_names, base, label_map.get(base, {}), seen, is_spine=False
-        )
-        table = table.rename_columns(new_names)
-        all_codes.update(codes)
-
-        result = result.join(table, keys="SEQN", join_type="full outer")
-
-        if i % 50 == 0:
-            print(f"  [{i}/{total}] joined, {result.num_columns} cols...")
-
-    print(f"Final table: {result.num_rows} rows x {result.num_columns} columns.")
-
-    # Apply metadata after all joins (joins strip field metadata)
-    result = apply_field_metadata(result, all_codes)
-    result = apply_table_metadata(result, all_codes)
-    return result
-
-
 def write_per_table(
     stacked: dict[str, pa.Table],
     label_map: dict[str, Labels],
@@ -453,7 +382,7 @@ def write_per_table(
     for base, table in sorted(stacked.items()):
         seen: set[str] = set()
         new_names, codes = build_rename_map(
-            table.column_names, base, label_map.get(base, {}), seen, is_spine=True
+            table.column_names, base, label_map.get(base, {}), seen
         )
         table = table.rename_columns(new_names)
         table = apply_field_metadata(table, codes)
@@ -477,32 +406,12 @@ def write_per_table(
     print(f"\nWrote {len(stacked)} tables to {out_dir}/")
 
 
-# ── Reverse lookup helper ────────────────────────────────────────────
-
-
-def build_code_map_from_file(path: Path) -> CodeMap:
-    """Read a combined Parquet and return {readable_name: {code, table}}."""
-    schema = pq.read_schema(str(path))
-    if schema.metadata and b"nhanes_columns" in schema.metadata:
-        raw: CodeMap = json.loads(schema.metadata[b"nhanes_columns"])
-        return raw
-    # Fallback: read from field metadata
-    mapping: CodeMap = {}
-    for field in schema:
-        if field.metadata and b"nhanes_code" in field.metadata:
-            mapping[field.name] = {
-                "code": field.metadata[b"nhanes_code"].decode(),
-                "table": field.metadata.get(b"nhanes_table", b"").decode(),
-            }
-    return mapping
-
-
 # ── CLI ──────────────────────────────────────────────────────────────
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Combine NHANES Parquet files into a single wide table."
+        description="Combine NHANES Parquet files into per-table Parquet files."
     )
     parser.add_argument(
         "-i",
@@ -519,17 +428,6 @@ def main() -> None:
         help="Output directory (default: data/nhanes)",
     )
     parser.add_argument(
-        "--per-table",
-        action="store_true",
-        help="Write one Parquet per base table instead of joining. Stores under output/nhanes_tables",
-    )
-    parser.add_argument(
-        "--dump-codes",
-        type=Path,
-        default=None,
-        help="Read a combined Parquet and dump readable->code map as JSON.",
-    )
-    parser.add_argument(
         "--descriptions",
         type=Path,
         default=None,
@@ -537,50 +435,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.dump_codes:
-        mapping = build_code_map_from_file(args.dump_codes)
-        print(json.dumps(mapping, indent=2))
-        return
-
     t0 = time.monotonic()
 
     groups, label_map = collect_tables(args.input)
     stacked = stack_tables(groups)
 
-    # Load table descriptions
     desc_path: Path = args.descriptions or (args.input.parent / "table_descriptions.json")
     desc_map = load_table_descriptions(desc_path)
 
-    out_dir: Path = args.output
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.per_table:
-        write_per_table(stacked, label_map, out_dir / "nhanes_tables", desc_map)
-        print(f"Done in {time.monotonic() - t0:.1f}s.")
-        return
-
-    result = join_all(stacked, label_map)
-
-    # Embed table descriptions index in combined output metadata
-    if desc_map:
-        # Only include base tables that are actually in the combined output
-        bases_used = {
-            info["table"] for info in json.loads(
-                result.schema.metadata.get(b"nhanes_columns", b"{}"),
-            ).values()
-        }
-        relevant: DescMap = {b: desc_map[b] for b in sorted(bases_used) if b in desc_map}
-        if relevant:
-            meta = dict(result.schema.metadata) if result.schema.metadata else {}
-            meta[b"nhanes_table_descriptions"] = json.dumps(relevant).encode()
-            result = result.replace_schema_metadata(meta)
-
-    out_path = out_dir / "nhanes_combined.parquet"
-    print(f"Writing {out_path}...")
-    pq.write_table(result, str(out_path), compression="zstd")
-
-    size_mb = out_path.stat().st_size / 1024**2
-    print(f"Done in {time.monotonic() - t0:.1f}s. Output: {size_mb:.1f} MB")
+    write_per_table(stacked, label_map, args.output / "nhanes_tables", desc_map)
+    print(f"Done in {time.monotonic() - t0:.1f}s.")
 
 
 if __name__ == "__main__":
