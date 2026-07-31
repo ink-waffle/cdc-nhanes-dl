@@ -1,5 +1,12 @@
-data
+output/
+*.XPT
+*.parquet
 __pycache__/
 *.pyc
 .venv
-.mypy_cache
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+.DS_Store

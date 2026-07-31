@@ -1,7 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "nhanes-dl"
+name = "cdc-nhanes-dl"
 version = "0.1.0"
-description = "Download and process the entire NHANES dataset from CDC"
+description = "Snapshot the public NHANES dataset from CDC into analysis-ready Parquet"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31",
@@ -12,5 +18,19 @@ dependencies = [
     "pandas>=2.0",
 ]
 
+[project.optional-dependencies]
+types = ["pandera>=0.20"]
+dev = ["pytest>=8.0", "pandera>=0.20"]
+
+[project.urls]
+Homepage = "https://github.com/ink-waffle/cdc-nhanes-dl"
+
 [project.scripts]
-nhanes-dl = "cli:main"
+cdc-nhanes-dl = "cdc_nhanes_dl.cli:main"
+
+[tool.setuptools]
+packages = ["cdc_nhanes_dl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: hits wwwn.cdc.gov (deselect with '-m \"not network\"')"]

@@ -1,0 +1,40 @@
+{
+  "_comment": "Ground truth captured from a full pipeline run against wwwn.cdc.gov. Two of the smallest NHANES tables, restricted to the 2017-2018 cycle, so the end-to-end test downloads ~50 KB.",
+  "cycle": "2017-2018",
+  "tables": {
+    "UCPREG": {
+      "xpt_name": "UCPREG_J",
+      "description": "Urine Pregnancy Test",
+      "category": "Laboratory",
+      "schema_class": "UcpregSchema",
+      "rows": 1057,
+      "columns": [
+        "SEQN",
+        "CYCLE",
+        "URXPREG — Urine Pregnancy Result"
+      ],
+      "codes": {
+        "URXPREG — Urine Pregnancy Result": "URXPREG"
+      }
+    },
+    "CMV": {
+      "xpt_name": "CMV_J",
+      "description": "Cytomegalovirus IgG & IgM Antibodies - Serum",
+      "category": "Laboratory",
+      "schema_class": "CmvSchema",
+      "rows": 931,
+      "columns": [
+        "SEQN",
+        "CYCLE",
+        "LBXIGG — Cytomegalovirus (CMV) IgG",
+        "LBXIGM — Cytomegalovirus (CMV) IgM",
+        "LBXIGGA — Cytomegalovirus (CMV) IgG avidity"
+      ],
+      "codes": {
+        "LBXIGG — Cytomegalovirus (CMV) IgG": "LBXIGG",
+        "LBXIGM — Cytomegalovirus (CMV) IgM": "LBXIGM",
+        "LBXIGGA — Cytomegalovirus (CMV) IgG avidity": "LBXIGGA"
+      }
+    }
+  }
+}
