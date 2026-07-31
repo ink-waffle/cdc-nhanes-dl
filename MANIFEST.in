@@ -1,0 +1,3 @@
+include LICENSE
+include pyrightconfig.json
+recursive-include tests *.py *.json

@@ -9,6 +9,20 @@ description = "Snapshot the public NHANES dataset from CDC into analysis-ready P
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
+keywords = ["nhanes", "cdc", "nchs", "epidemiology", "parquet", "dataset"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+    "Typing :: Typed",
+]
 dependencies = [
     "requests>=2.31",
     "beautifulsoup4>=4.12",
